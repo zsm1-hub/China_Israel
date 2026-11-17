@@ -386,6 +386,11 @@ def bin_SF3_by_dist_axis(dist_axis, r, SF3):
     return dist_axis, SF3_binned, counts
 
 
+### -------------------------------------------------------------------###
+###                            RLS_Tikhonov                            ###
+### -------------------------------------------------------------------###
+
+
 import numpy as np
 from scipy.special import jv
 from scipy.optimize import lsq_linear
