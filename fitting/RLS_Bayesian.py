@@ -5,7 +5,7 @@
 
 
 # ============================================================
-# Fk_fitting_SF3_Bayesian_RLS_Lcurve_uncertainty4
+# Fk_fitting_SF3_Bayesian_RLS_Lcurve_uncertainty4 [\epsilon_{u},\epsilon_{1},\epsilon_{2}...]
 # ============================================================
 import numpy as np
 import xarray as xr
@@ -387,7 +387,7 @@ def bin_SF3_by_dist_axis(dist_axis, r, SF3):
 
 
 ### -------------------------------------------------------------------###
-###                            RLS_Tikhonov                            ###
+###                            RLS_Tikhonov         #[\epsilon_{1},\epsilon_{2},...\epsilon_{u}]                   ###
 ### -------------------------------------------------------------------###
 
 
@@ -529,6 +529,7 @@ def RLS_Tikhonov(
             )
 
     SpecFlux = np.flipud(SpecFlux)
+
 
     return SpecFlux, Vt, ebs, kf, lf
 
