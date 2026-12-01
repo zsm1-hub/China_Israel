@@ -125,6 +125,154 @@ def Fk_fitting_SF3_Bayesian_RLS_Lcurve_uncertainty4(
 
     return dist_axis, Y_full, Y_std_full, optimal_fac, optimal_po, res
 
+# regular version 
+import numpy as np
+
+def Fk_fitting_SF3_arrays(
+    r, SF3, mindist, maxdist, dot,
+    n_bootstrap=1, bootstrap_size=None, seed=None
+):
+    r = np.asarray(r, dtype=float).ravel()
+    SF3 = np.asarray(SF3, dtype=float)
+
+    if SF3.ndim == 1:
+        SF3 = SF3[:,None]
+
+    if SF3.ndim != 2:
+        raise ValueError("SF3必须是(Nr, Nt)二维数组")
+
+    if SF3.shape[0] != len(r):
+        raise ValueError(
+            f"SF3第一维必须等于len(r)："
+            f"SF3.shape={SF3.shape}, len(r)={len(r)}。"
+            "如果SF3是(Nt, Nr)，请传入SF3.T"
+        )
+
+    if mindist <= 0 or maxdist <= mindist:
+        raise ValueError("需要满足0 < mindist < maxdist")
+
+    if dot < 3:
+        raise ValueError("dot至少为3")
+
+    # 只保留指定距离范围及至少含一个有限样本的距离
+    radial_mask = (
+        np.isfinite(r)
+        & (r >= mindist)
+        & (r <= maxdist)
+        & np.any(np.isfinite(SF3),axis=1)
+    )
+
+    r_fit = r[radial_mask]
+    SF3_fit = SF3[radial_mask,:]
+
+    if len(r_fit) < 3:
+        raise ValueError("mindist到maxdist范围内的有效r点不足")
+
+    order = np.argsort(r_fit)
+    r_fit = r_fit[order]
+    SF3_fit = SF3_fit[order,:]
+
+    n_samples = SF3_fit.shape[1]
+    if bootstrap_size is None:
+        bootstrap_size = n_samples
+
+    bootstrap_size = int(bootstrap_size)
+    if bootstrap_size < 1:
+        raise ValueError("bootstrap_size必须为正整数")
+
+    rng = np.random.default_rng(seed)
+
+    # 角波数边界及中心
+    k_edges = np.logspace(
+        np.log10(1.0/maxdist),
+        np.log10(1.0/mindist),
+        dot
+    )*2.0*np.pi
+
+    dk = np.diff(k_edges)
+    k = 0.5*(k_edges[:-1]+k_edges[1:])
+    nk = len(k)
+    nr = len(r_fit)
+
+    class BootstrapResults:
+        pass
+
+    res = BootstrapResults()
+    res.eps_all = np.full((nk+1,n_bootstrap),np.nan)
+    res.Fk_all = np.full((nk,n_bootstrap),np.nan)
+    res.Vt_all = np.full((nr,n_bootstrap),np.nan)
+    res.residual = np.full((nr,n_bootstrap),np.nan)
+    res.eps_error = np.full((nk+1,n_bootstrap),np.nan)
+    res.Fk_error = np.full((nk,n_bootstrap),np.nan)
+    res.optimal_fac_all = np.full(n_bootstrap,np.nan)
+    res.optimal_po_all = np.full(n_bootstrap,np.nan)
+    res.kf_final = k.copy()
+    res.k_edges = k_edges.copy()
+    res.dk = dk.copy()
+    res.r_fit = r_fit.copy()
+
+    # 原始全部样本的统计量
+    Y_full = np.nanmean(SF3_fit,axis=1)
+    Y_std_full = np.nanstd(SF3_fit,axis=1)
+    Y_std_full = np.clip(Y_std_full,1e-12,None)
+
+    W_full = np.diag(Y_std_full**2)
+    A = defA(r_fit,k,dk)
+
+    optimal_fac, optimal_po, Lcurve = get_optimal_prior_from_Lcurve(
+        Y_full,W_full,A,k
+    )
+
+    print("L-curve prior:")
+    print(f"  fac0 = {optimal_fac}")
+    print(f"  po   = {optimal_po}")
+
+    P_diag = np.hstack([
+        optimal_fac,
+        optimal_po*np.ones(nk)
+    ])
+    P = np.diag(P_diag)
+    H = defH(k,dk)
+
+    for iboot in range(n_bootstrap):
+        print(f"Bootstrap {iboot+1}/{n_bootstrap}")
+
+        idx = rng.choice(
+            n_samples,
+            size=bootstrap_size,
+            replace=True
+        )
+        SF3_boot = SF3_fit[:,idx]
+
+        Y = np.nanmean(SF3_boot,axis=1)
+        Y_std = np.nanstd(SF3_boot,axis=1)
+        Y_std = np.clip(Y_std,1e-12,None)
+        W = np.diag(Y_std**2)
+
+        eps, Vt, residual, Cxx = RLS(Y,W,P,A)
+        Fk = calcFk(eps,k,dk)
+
+        eps_error = np.sqrt(
+            np.clip(np.diag(Cxx),0,None)
+        )
+        Fxx = errorsFlux(Cxx,H)
+        Fk_error = np.sqrt(
+            np.clip(np.diag(Fxx),0,None)
+        )
+
+        res.eps_all[:,iboot] = eps
+        res.Fk_all[:,iboot] = Fk
+        res.Vt_all[:,iboot] = Vt
+        res.residual[:,iboot] = residual
+        res.eps_error[:,iboot] = eps_error
+        res.Fk_error[:,iboot] = Fk_error
+        res.optimal_fac_all[iboot] = optimal_fac
+        res.optimal_po_all[iboot] = optimal_po
+
+    res.Lcurve = Lcurve
+
+    return r_fit, Y_full, Y_std_full, optimal_fac, optimal_po, res
+
 def L_curve_analysis(Y, W, A, kbins, fac0_range, po_range):
     nk = len(kbins)
     n_po = len(po_range)
@@ -198,18 +346,25 @@ def find_L_curve_corner(residual_norms, solution_norms, n_po, n_fac0):
     return po_idx, fac0_idx
 
 def calcFk(eps, k, dk):
-    eps = np.asarray(eps).ravel()
-    k = np.asarray(k).ravel()
-    dk = np.asarray(dk).ravel()
+    eps = np.asarray(eps, dtype=float).ravel()
+    k = np.asarray(k, dtype=float).ravel()
+    dk = np.asarray(dk, dtype=float).ravel()
 
     nk = len(k)
-    Fk = np.zeros(nk)
 
-    Fk[0] = -eps[0]
-    for jj in range(nk - 1):
-        Fk[jj + 1] = Fk[jj] + eps[jj + 1] * dk[jj]
+    if len(dk) != nk:
+        raise ValueError(
+            f"dk长度必须等于k长度：len(dk)={len(dk)}, len(k)={nk}"
+        )
 
-    return Fk
+    if len(eps) != nk + 1:
+        raise ValueError(
+            f"eps长度必须等于len(k)+1：len(eps)={len(eps)}, "
+            f"len(k)+1={nk+1}"
+        )
+
+    H = defH(k, dk)
+    return H @ eps
 
 from scipy.linalg import inv
 
@@ -337,7 +492,7 @@ def defH(k, dk):
     # 构造 H
     for jj in range(nk):
         for ii in range(nk):
-            H[jj, ii + 1] = Hlog[jj, ii] * dk[jj]
+            H[jj, ii + 1] = Hlog[jj, ii] * dk[ii]
 
     H[:, 0] = -1.0
     return H
